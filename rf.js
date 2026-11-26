@@ -7,6 +7,10 @@
   const NS = 'rustfall';
   const RF = window.RF = {ready: false, err: '', user: null, q: [], st: [], inq: [], room: null, role: '', peer: false, _unsubs: []};
   const push = (o) => { RF.q.push(o); if (RF.q.length > 200) RF.q.shift(); };
+  // v1.6.1 web QA (?rfqa only): snapshot send / receive times so a test harness can measure co-op latency
+  const QA = /[?&]rfqa/.test(location.search);
+  const qh = (x) => { let h = 5381; for (let i = 0; i < x.length; i++) h = ((h << 5) + h + x.charCodeAt(i)) | 0; return h; };
+  RF.tx = {}; RF.rx = [];
   RF.poll = () => { if (!RF.q.length) return ''; const s = JSON.stringify(RF.q); RF.q = []; return s; };
   RF.takeSt = () => { if (!RF.st.length) return ''; const s = JSON.stringify(RF.st); RF.st = []; return s; };
   RF.takeIn = () => { if (!RF.inq.length) return ''; const s = JSON.stringify(RF.inq); RF.inq = []; return s; };
@@ -146,7 +150,26 @@
       push({t: 'user', user: RF.user});
       if (u && !u.isAnonymous && RF._deepAfterAuth) { const c = RF._deepAfterAuth; RF._deepAfterAuth = ''; setTimeout(() => { RF.closeModal(); RF.deepRoom = c; RF.joinDeep(); }, 300); }
     });
-    D.onValue(D.ref(db, '.info/connected'), (s) => push({t: 'conn', on: !!s.val()}));
+    // v1.6.1: a short network blip (Wi-Fi -> LTE, a tunnel) fires the server-side onDisconnect cleanup, which used to
+    // end the co-op session for good. On reconnect we put ourselves back: the guest re-registers, the host re-creates the room.
+    let wasOff = false;
+    D.onValue(D.ref(db, '.info/connected'), (s) => {
+      const on = !!s.val(); RF.conn = on; push({t: 'conn', on});
+      if (!on) { wasOff = true; return; }
+      if (wasOff && RF.room && RF.user) { wasOff = false; RF._resume && RF._resume(); }
+    });
+    // v1.6.1: after a Wi-Fi/LTE switch the socket can go half-open: the SDK still thinks it is connected, nothing
+    // arrives, and the server eventually drops our slot. The host streams ~12 snapshots/s, so 4 s of silence on the
+    // guest means the link is dead - force a fresh connection (which re-registers us via _resume).
+    setInterval(() => {
+      if (RF.role !== 'guest' || !RF.room) return;
+      const n = Date.now();
+      const q = n - (RF._lastSt || n);   // only while a snapshot stream was running in the last minute (not in the lobby)
+      if (q > 4000 && q < 60000 && n - (RF._kickT || 0) > 10000) {
+        RF._kickT = n; RF.nkick = (RF.nkick || 0) + 1;
+        try { D.goOffline(db); setTimeout(() => { D.goOnline(db); }, 250); } catch (e) {}
+      }
+    }, 1000);
     RF.ready = true; push({t: 'fb', ok: true});
     // ---- cloud save
     RF.cloudLoad = () => { if (!RF.user) return; D.get(r('users/' + RF.user.uid)).then((s) => push({t: 'cloud', data: s.val() ? s.val().d : ''}))
@@ -188,15 +211,67 @@
         } catch (e) { continue; }
         RF.room = code; RF.role = 'host'; RF.peer = false;
         D.onDisconnect(r('rooms/' + code)).remove();
-        clearSubs();
-        RF._unsubs.push(D.onValue(r('rooms/' + code + '/guest'), (s) => { const on = !!s.val(); if (on !== RF.peer) { RF.peer = on; push({t: 'peer', on}); } }));
-        RF._unsubs.push(D.onValue(r('rooms/' + code + '/gn'), (s) => { if (s.val()) push({t: 'peer_name', name: s.val()}); }));
-        RF._unsubs.push(D.onValue(r('rooms/' + code + '/in'), (s) => { if (s.val()) { RF.nin = (RF.nin || 0) + 1; RF.inq.push(s.val()); if (RF.inq.length > 30) RF.inq.shift(); } }));
+        hostSubs(code);
         push({t: 'room', role: 'host', code});
         return code;
       }
       throw new Error('Could not create a room - try again.');
     }).catch((e) => { push({t: 'room_err', msg: friendly(e)}); throw e; });
+    // v1.6.1: room reads are only allowed while you are the room's host/guest. When a network blip lets the server's
+    // onDisconnect remove your entry (or the whole room), every listener is cancelled for good. So listeners live in
+    // hostSubs/guestSubs, and a cancel schedules a re-register + re-subscribe (rearm) instead of silently going deaf.
+    let rearmT = null;
+    const rearm = (code, why) => {
+      if (rearmT || RF.room !== code) return;
+      RF.nrearm = (RF.nrearm || 0) + 1;
+      rearmT = setTimeout(async () => {
+        rearmT = null;
+        if (RF.room !== code) return;
+        if (RF.conn === false) { rearm(code, 'offline'); return; }
+        try {
+          const h = await D.get(r('rooms/' + code + '/host'));
+          if (RF.role === 'host') {
+            if (!h.val()) await D.set(r('rooms/' + code), {host: RF.user.uid, hn: RF.user.name, t: Date.now(), meta: RF._meta || ''});
+            D.onDisconnect(r('rooms/' + code)).remove();
+            if (RF.room === code) hostSubs(code);
+          } else if (RF.role === 'guest') {
+            if (!h.val()) { rearm(code, 'no host'); return; }   // host still away - the 12 s host watcher decides
+            await guestIn(code).catch(() => {});                 // fails harmlessly if our entry is still there
+            if (RF.room === code) guestSubs(code);
+          }
+        } catch (e) { if (RF.room === code) rearm(code, 'retry'); }
+      }, 1500);
+    };
+    const hostSubs = (code) => {
+      clearSubs();
+      const lost = () => { if (RF.peer) { RF.peer = false; push({t: 'peer', on: false}); } rearm(code, 'host sub cancelled'); };
+      RF._unsubs.push(D.onValue(r('rooms/' + code + '/guest'), (s) => { const on = !!s.val(); if (on !== RF.peer) { RF.peer = on; push({t: 'peer', on}); } }, lost));
+      // v1.6.1: a guest that quits on purpose writes '__bye' first, so the host can tell a real exit from a dropped connection
+      RF._unsubs.push(D.onValue(r('rooms/' + code + '/in'), (s) => {
+        const v = s.val();
+        if (v === '__bye') { if (RF.peer) { RF.peer = false; push({t: 'peer', on: false, bye: true}); } return; }
+        if (v) { RF.nin = (RF.nin || 0) + 1; RF.inq.push(v); if (RF.inq.length > 30) RF.inq.shift(); }
+      }, lost));
+      RF._unsubs.push(D.onValue(r('rooms/' + code + '/gn'), (s) => { if (s.val()) push({t: 'peer_name', name: s.val()}); }, lost));
+    };
+    const guestSubs = (code) => {
+      clearSubs();   // (a pending RF._goneT host-grace timer is kept: the new host watcher sees the host and clears it)
+      const lost = () => rearm(code, 'guest sub cancelled');
+      RF._unsubs.push(D.onValue(r('rooms/' + code + '/meta'), (s) => { if (s.val() === '__end') { if (RF.room === code) { push({t: 'closed'}); RF.leave(true); } return; } if (s.val() !== null) push({t: 'meta', meta: s.val()}); }, lost));
+      RF._unsubs.push(D.onValue(r('rooms/' + code + '/st'), (s) => { if (s.val()) { RF._lastSt = Date.now(); RF.nst = (RF.nst || 0) + 1; if (QA) { RF.rx.push([qh(String(s.val())), Date.now()]); if (RF.rx.length > 3000) RF.rx.shift(); } RF.stb = String(s.val()).length; RF.st.push(s.val()); if (RF.st.length > 30) RF.st.shift(); } }, lost));
+      RF._unsubs.push(D.onValue(r('rooms/' + code + '/guest'), (s) => {
+        const v = s.val();
+        if (v === RF.user.uid || RF.room !== code || RF.role !== 'guest') return;
+        if (v) { push({t: 'closed'}); RF.leave(true); return; }   // someone else took the slot
+        rearm(code, 'slot vanished');                              // our slot was wiped by a stale onDisconnect
+      }, lost));
+      RF._unsubs.push(D.onValue(r('rooms/' + code + '/host'), (s) => {
+        if (s.val()) { if (RF._goneT) { clearTimeout(RF._goneT); RF._goneT = null; rearm(code, 'host back'); } return; }
+        if (RF.room !== code || RF._goneT) return;
+        // v1.6.1: give a host whose connection blipped 12 s to come back before ending the session
+        RF._goneT = setTimeout(() => { RF._goneT = null; if (RF.room === code) { push({t: 'closed'}); RF.leave(true); } }, 12000);
+      }));
+    };
     RF.roomJoin = (code) => ensureAuth().then(async () => {
       code = String(code).toUpperCase();
       const hs = await D.get(r('rooms/' + code + '/host')).catch(() => null);
@@ -207,24 +282,31 @@
       D.onDisconnect(r('rooms/' + code + '/in')).remove();
       D.onDisconnect(r('rooms/' + code + '/gn')).remove();
       D.onDisconnect(r('rooms/' + code + '/guest')).remove();
-      RF.room = code; RF.role = 'guest'; RF.peer = true;
-      clearSubs();
+      RF.room = code; RF.role = 'guest'; RF.peer = true; RF._lastSt = 0;
       let hostName = '';
       const hn = await D.get(r('rooms/' + code + '/hn')).catch(() => null); if (hn) hostName = hn.val() || '';
-      RF._unsubs.push(D.onValue(r('rooms/' + code + '/meta'), (s) => { if (s.val() !== null) push({t: 'meta', meta: s.val()}); }));
-      RF._unsubs.push(D.onValue(r('rooms/' + code + '/st'), (s) => { if (s.val()) { RF.nst = (RF.nst || 0) + 1; RF.stb = String(s.val()).length; RF.st.push(s.val()); if (RF.st.length > 30) RF.st.shift(); } }));
-      RF._unsubs.push(D.onValue(r('rooms/' + code + '/host'), (s) => { if (!s.val() && RF.room === code) { push({t: 'closed'}); RF.leave(true); } }));
+      guestSubs(code);
       push({t: 'room', role: 'guest', code, host: hostName});
     }).catch((e) => { throw e; });
-    RF.setMeta = (m) => { if (RF.role === 'host' && RF.room) D.set(r('rooms/' + RF.room + '/meta'), String(m)).catch(() => {}); };
-    RF.sendSt = (s) => { if (RF.role === 'host' && RF.room && RF.peer) D.set(r('rooms/' + RF.room + '/st'), String(s)).catch(() => {}); };
+    RF.setMeta = (m) => { RF._meta = String(m); if (RF.role === 'host' && RF.room) D.set(r('rooms/' + RF.room + '/meta'), String(m)).catch(() => {}); };
+    const guestIn = (code) => D.set(r('rooms/' + code + '/guest'), RF.user.uid).then(() => {
+      D.set(r('rooms/' + code + '/gn'), RF.user.name).catch(() => {});
+      D.onDisconnect(r('rooms/' + code + '/in')).remove();
+      D.onDisconnect(r('rooms/' + code + '/gn')).remove();
+      D.onDisconnect(r('rooms/' + code + '/guest')).remove();
+    });
+    // on reconnect: make sure our room entry exists and our listeners are alive
+    RF._resume = () => { if (RF.room) rearm(RF.room, 'reconnected'); };
+    RF.sendSt = (s) => { if (RF.role === 'host' && RF.room && RF.peer) {
+      if (QA) { RF.tx[qh(String(s))] = Date.now(); const k = Object.keys(RF.tx); if (k.length > 900) delete RF.tx[k[0]]; }
+      D.set(r('rooms/' + RF.room + '/st'), String(s)).catch(() => {}); } };
     RF.sendIn = (s) => { if (RF.role === 'guest' && RF.room) D.set(r('rooms/' + RF.room + '/in'), String(s)).catch(() => {}); };
     RF.kick = () => { if (RF.role === 'host' && RF.room) { D.remove(r('rooms/' + RF.room + '/guest')).catch(() => {}); D.remove(r('rooms/' + RF.room + '/in')).catch(() => {}); } };
     RF.leave = (quiet) => {
-      const code = RF.room, role = RF.role; clearSubs(); RF.room = null; RF.role = ''; RF.peer = false; RF.st = []; RF.inq = [];
+      const code = RF.room, role = RF.role; clearSubs(); if (RF._goneT) { clearTimeout(RF._goneT); RF._goneT = null; } RF.room = null; RF.role = ''; RF.peer = false; RF.st = []; RF.inq = [];
       if (!code || quiet === true) return;
-      if (role === 'host') D.remove(r('rooms/' + code)).catch(() => {});
-      else { D.remove(r('rooms/' + code + '/in')).catch(() => {}); D.remove(r('rooms/' + code + '/gn')).catch(() => {}); D.remove(r('rooms/' + code + '/guest')).catch(() => {}); }
+      if (role === 'host') D.set(r('rooms/' + code + '/meta'), '__end').catch(() => {}).finally(() => D.remove(r('rooms/' + code)).catch(() => {}));   // v1.6.1: tell the guest it's over now (no 12 s grace)
+      else D.set(r('rooms/' + code + '/in'), '__bye').catch(() => {}).finally(() => { D.remove(r('rooms/' + code + '/in')).catch(() => {}); D.remove(r('rooms/' + code + '/gn')).catch(() => {}); D.remove(r('rooms/' + code + '/guest')).catch(() => {}); });
     };
     addEventListener('pagehide', () => { if (RF.room) RF.leave(); });
   }).catch((e) => { RF.err = String(e && e.message || e); push({t: 'fb', ok: false}); });
