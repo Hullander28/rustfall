@@ -31,8 +31,13 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#0b0507;overflow:
 #fill{height:100%;width:0;background:linear-gradient(90deg,#ff7a1a,#ffd27a);border-radius:2px;transition:width .2s}
 #msg{font-size:10px;color:#ffd9b0;margin-top:12px;min-height:12px;text-align:center;max-width:80vw;line-height:1.6}
 #go{display:none;margin-top:6px;font-family:RF,monospace;font-size:clamp(12px,2.4vw,18px);color:#fff7ea;background:#c4561d;border:3px solid #ffc06a;
- border-radius:8px;padding:14px 30px;box-shadow:0 5px 0 #6a2208;animation:pulse 1.1s infinite}
-@keyframes pulse{50%{transform:scale(1.06)}}
+ border-radius:8px;padding:14px 30px;box-shadow:0 5px 0 #6a2208;cursor:pointer;touch-action:manipulation;position:relative}
+/* v1.5.1: glow pulse (no scaling, so the hit box never shifts under the pointer); stops the moment it's pressed */
+#go:after{content:"";position:absolute;inset:-6px;border-radius:12px;border:2px solid rgba(255,192,106,.7);animation:pulse 1.1s infinite;pointer-events:none}
+@keyframes pulse{50%{opacity:.15}}
+#go.on{background:#e06a24;box-shadow:0 2px 0 #6a2208;transform:translateY(3px)}
+#go.on:after{animation:none;opacity:0}
+#loader.ready{cursor:pointer}
 #rotate{position:fixed;inset:0;z-index:40;display:none;flex-direction:column;align-items:center;justify-content:center;gap:18px;background:#170a0f;
  font-family:RF,monospace;font-size:12px;color:#ffd9b0;text-align:center;line-height:1.8;padding:24px}
 #rotate .ph{width:46px;height:78px;border:4px solid #ffa040;border-radius:9px;animation:rot 1.8s infinite ease-in-out}
@@ -84,7 +89,7 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#0b0507;overflow:
 (function(){const AC=window.AudioContext||window.webkitAudioContext;if(!AC)return;window.__rfAC=[];
  const W=function(...a){const c=new AC(...a);window.__rfAC.push(c);return c;};W.prototype=AC.prototype;
  window.AudioContext=W;if(window.webkitAudioContext)window.webkitAudioContext=W;})();
-window.RF_BUILD="20261116220930";window.RF_VERSION="1.5.0";
+window.RF_BUILD="20261126120920";window.RF_VERSION="1.5.1";
 // ---- app shell: install prompt, iOS hint, live-update checks
 (function(){
  const A=window.RFApp={deferred:null,installed:false};
@@ -114,7 +119,7 @@ window.RF_BUILD="20261116220930";window.RF_VERSION="1.5.0";
 <script src="index.js"></script>
 <script src="rf.js"></script>
 <script>
-const GODOT_CONFIG = {"args":[],"canvasResizePolicy":0,"ensureCrossOriginIsolationHeaders":false,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck":12031360,"index.wasm":35376909},"focusCanvas":true,"gdextensionLibs":[]};
+const GODOT_CONFIG = {"args":[],"canvasResizePolicy":0,"ensureCrossOriginIsolationHeaders":false,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck":12053232,"index.wasm":35376909},"focusCanvas":true,"gdextensionLibs":[]};
 const GODOT_THREADS_ENABLED = false;
 (function(){
  const canvas=document.getElementById('canvas'),wrap=document.getElementById('wrap');
@@ -132,7 +137,7 @@ const GODOT_THREADS_ENABLED = false;
  const engine=new Engine(cfg);
  const missing=Engine.getMissingFeatures({threads:GODOT_THREADS_ENABLED});
  if(missing.length){msg.textContent='This browser is missing: '+missing.join(', ');return;}
- let ready=false,tapped=false;
+ let ready=false,tapped=false,done=false;
  const A=window.RFApp,inst=document.getElementById('inst');
  document.getElementById('ver').textContent='v'+window.RF_VERSION+'  build '+window.RF_BUILD.slice(4,8)+'.'+window.RF_BUILD.slice(8,12);
  A.paint=()=>{const st=A.state();inst.style.display=st?'block':'none';inst.textContent=st==='ios'?'INSTALL ON IPHONE':'INSTALL APP';};
@@ -145,13 +150,22 @@ const GODOT_THREADS_ENABLED = false;
  function unlockAudio(){try{if(navigator.audioSession)navigator.audioSession.type='playback';}catch(e){}
   (window.__rfAC||[]).forEach(c=>{try{c.resume();}catch(e){}});
   try{const a=new Audio('data:audio/mp4;base64,AAAAHGZ0eXBNNEEgAAACAE00QSBpc29taXNvMgAAAAhmcmVlAAAAGm1kYXQAAAA=');a.play().catch(()=>{});}catch(e){}}
- function finish(){if(!ready||!tapped)return;loader.style.transition='opacity .35s';loader.style.opacity='0';setTimeout(()=>loader.remove(),400);canvas.focus();}
- go.addEventListener('click',()=>{tapped=true;unlockAudio();finish();});
+ function finish(){if(!ready||!tapped||done)return;done=true;loader.style.transition='opacity .25s';loader.style.opacity='0';setTimeout(()=>loader.remove(),300);canvas.focus();}
+ // v1.5.1: start on the first press (pointerdown), anywhere on the loading screen once the game is ready, or Enter / Space;
+ // (iOS audio still unlocks on the touchend that follows, via the document listeners below)
+ function tap(e){if(done)return;if(e&&e.target&&e.target.closest&&e.target.closest('#inst,#toast,#modal'))return;
+  if(e&&e.type==='keydown'){if(!(e.key==='Enter'||e.key===' '||e.code==='Space'))return;e.preventDefault();}
+  if(!ready&&!(e&&e.target===go))return;
+  if(e&&e.type==='pointerdown'&&e.cancelable)e.preventDefault();   // no ghost mouse click falls through to the game under the fading loader
+  tapped=true;go.classList.add('on');go.textContent='STARTING...';unlockAudio();finish();}
+ go.addEventListener('pointerdown',tap);go.addEventListener('click',tap);
+ loader.addEventListener('pointerdown',e=>{if(ready)tap(e);});
+ document.addEventListener('keydown',e=>{if(document.getElementById('loader'))tap(e);});
  ['touchend','pointerup','keydown'].forEach(ev=>document.addEventListener(ev,unlockAudio,{passive:true}));
  engine.startGame({onProgress:(c,t)=>{if(c>0&&t>0){const p=Math.min(100,Math.round(c*100/t));fill.style.width=p+'%';msg.textContent='LOADING '+p+'%  ('+(t/1048576).toFixed(1)+' MB)';}}})
-  .then(()=>{ready=true;fill.style.width='100%';msg.textContent=A.standalone()?'':(A.ios?'TIP: INSTALL IT FOR FULL SCREEN':'');go.style.display='block';
+  .then(()=>{ready=true;loader.classList.add('ready');fill.style.width='100%';msg.textContent=A.standalone()?'':(A.ios?'TIP: INSTALL IT FOR FULL SCREEN':'');go.style.display='block';go.focus({preventScroll:true});
    A.paint();sessionStorage.removeItem('rfReload');setTimeout(()=>sessionStorage.removeItem('rfSwReload'),15000);
-   if(/[?&]autostart/.test(location.search)){tapped=true;finish();}},
+   if(tapped||/[?&]autostart/.test(location.search)){tapped=true;finish();}},
    e=>{console.error(e);msg.textContent='Could not start: '+(e&&e.message||e);});
  // a newer service worker just took over (e.g. first launch after a deploy that changed the worker):
  // if the player hasn't started yet, restart once so every file comes from the new build
