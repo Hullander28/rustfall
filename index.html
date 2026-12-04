@@ -89,7 +89,7 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#0b0507;overflow:
 (function(){const AC=window.AudioContext||window.webkitAudioContext;if(!AC)return;window.__rfAC=[];
  const W=function(...a){const c=new AC(...a);window.__rfAC.push(c);return c;};W.prototype=AC.prototype;
  window.AudioContext=W;if(window.webkitAudioContext)window.webkitAudioContext=W;})();
-window.RF_BUILD="20261204153721";window.RF_VERSION="1.8.0";
+window.RF_BUILD="20261204173823";window.RF_VERSION="1.8.1";
 // ---- app shell: install prompt, iOS hint, live-update checks
 (function(){
  const A=window.RFApp={deferred:null,installed:false};
@@ -119,7 +119,7 @@ window.RF_BUILD="20261204153721";window.RF_VERSION="1.8.0";
 <script src="index.js"></script>
 <script src="rf.js"></script>
 <script>
-const GODOT_CONFIG = {"args":[],"canvasResizePolicy":0,"ensureCrossOriginIsolationHeaders":false,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck":8508208,"index.wasm":35376909},"focusCanvas":true,"gdextensionLibs":[]};
+const GODOT_CONFIG = {"args":[],"canvasResizePolicy":0,"ensureCrossOriginIsolationHeaders":false,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck":8513264,"index.wasm":35376909},"focusCanvas":true,"gdextensionLibs":[]};
 const GODOT_THREADS_ENABLED = false;
 (function(){
  const canvas=document.getElementById('canvas'),wrap=document.getElementById('wrap');
@@ -148,7 +148,7 @@ const GODOT_THREADS_ENABLED = false;
  // launch check: if this page is older than what's deployed, jump to the new build before the game boots
  A.check(()=>{if(!tapped){A.toast('Updating to the newest version...',false);A.reload();}else A.toast('New version ready',true);});
  // coming back to the app later: offer the update (auto-restart if still on the loading screen)
- document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')A.check(()=>{if(document.getElementById('loader')&&!tapped)A.reload();else A.toast('New version ready',true);});});
+ document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'){unlockAudio();A.check(()=>{if(document.getElementById('loader')&&!tapped)A.reload();else A.toast('New version ready',true);});}});
  setInterval(()=>{if(document.visibilityState==='visible')A.check(()=>A.toast('New version ready',true));},10*60*1000);
  function unlockAudio(){try{if(navigator.audioSession)navigator.audioSession.type='playback';}catch(e){}
   (window.__rfAC||[]).forEach(c=>{try{c.resume();}catch(e){}});
