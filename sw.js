@@ -21,7 +21,10 @@ self.addEventListener('fetch', (e) => {
   const url = new URL(req.url);
   if (url.origin !== location.origin) return;            // Firebase / Google always straight to network
   const nav = req.mode === 'navigate';
-  const key = nav ? 'index.html' : url.pathname.endsWith('/version.json') ? 'version.json' : req;
+  // Only the game's own page is cached as index.html; other pages (e.g. privacy.html) keep their own cache entry,
+  // so opening them never replaces the offline copy of the game.
+  const gameNav = nav && /\/(index\.html)?$/.test(url.pathname);
+  const key = gameNav ? 'index.html' : url.pathname.endsWith('/version.json') ? 'version.json' : req;
   const net = nav ? fetch(req.url, {cache: 'no-cache', credentials: 'same-origin'}) : fetch(req, {cache: 'no-cache'});
   e.respondWith(net.then((r) => {
     if (r.ok && r.status === 200) { const cp = r.clone(); caches.open(CACHE).then((c) => c.put(key, cp)).catch(() => {}); }
