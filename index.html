@@ -89,7 +89,7 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#0b0507;overflow:
 (function(){const AC=window.AudioContext||window.webkitAudioContext;if(!AC)return;window.__rfAC=[];
  const W=function(...a){const c=new AC(...a);window.__rfAC.push(c);return c;};W.prototype=AC.prototype;
  window.AudioContext=W;if(window.webkitAudioContext)window.webkitAudioContext=W;})();
-window.RF_BUILD="20261222184221";window.RF_VERSION="1.9.0";
+window.RF_BUILD="20261222214220";window.RF_VERSION="1.9.0";
 // ---- app shell: install prompt, iOS hint, live-update checks
 (function(){
  const A=window.RFApp={deferred:null,installed:false};
@@ -119,38 +119,38 @@ window.RF_BUILD="20261222184221";window.RF_VERSION="1.9.0";
 <script src="index.js"></script>
 <script src="rf.js"></script>
 <script>
-const GODOT_CONFIG = {"args":[],"canvasResizePolicy":0,"ensureCrossOriginIsolationHeaders":false,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck":8574416,"index.wasm":35376909},"focusCanvas":true,"gdextensionLibs":[]};
+const GODOT_CONFIG = {"args":[],"canvasResizePolicy":0,"ensureCrossOriginIsolationHeaders":false,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck":8584784,"index.wasm":35376909},"focusCanvas":true,"gdextensionLibs":[]};
 const GODOT_THREADS_ENABLED = false;
 (function(){
  const canvas=document.getElementById('canvas'),wrap=document.getElementById('wrap');
  const fill=document.getElementById('fill'),msg=document.getElementById('msg'),go=document.getElementById('go'),loader=document.getElementById('loader');
  // We size the canvas ourselves (inside the safe area) and cap the pixel ratio for speed.
+ let fitRaf=0,nudgeTimers=[];
  function fit(){const r=wrap.getBoundingClientRect(),cs=getComputedStyle(wrap);
   const w=r.width-parseFloat(cs.paddingLeft)-parseFloat(cs.paddingRight),h=r.height-parseFloat(cs.paddingBottom);
   const dpr=Math.min(window.devicePixelRatio||1,2);const nw=Math.max(2,Math.round(w*dpr)),nh=Math.max(2,Math.round(h*dpr));
   if(canvas.width===nw&&canvas.height===nh)return;
   canvas.width=nw;canvas.height=nh;
   // Dec 19, 2026: with canvasResizePolicy 0 the engine only re-reads the canvas size when it changes, and after a
-  // portrait -> landscape rotation iOS can leave it drawing the old portrait frame (pillarbox). One frame later,
-  // flip the width by 2 px and back so the engine always picks up the new size.
+  // portrait -> landscape rotation iOS can leave it drawing the old portrait frame (pillarbox).
   fit.changed=true;
   nudgeSoon();}
- // Flip the canvas width by 2 px and back shortly after a size change (and again after TAP TO PLAY), so the engine
- // re-reads the canvas even if it missed the change itself (seen after rotating portrait -> landscape before tapping).
- function nudgeSoon(){[150,700,1800].forEach(t=>setTimeout(()=>{if(!fit.changed)return;const w0=canvas.width;canvas.width=w0+2;
-   setTimeout(()=>{canvas.width=w0;if(t===1800)fit.changed=false;},120);},t));}
+ function fitSoon(){if(fitRaf)return;fitRaf=requestAnimationFrame(()=>{fitRaf=0;fit();});}
+ function nudgeSoon(){nudgeTimers.forEach(clearTimeout);nudgeTimers=[];
+  [150,700,1800].forEach(t=>{nudgeTimers.push(setTimeout(()=>{if(!fit.changed)return;const w0=canvas.width;canvas.width=w0+2;
+   nudgeTimers.push(setTimeout(()=>{canvas.width=w0;if(t===1800)fit.changed=false;},120));},t));});}
  document.addEventListener('pointerdown',()=>{if(fit.changed)nudgeSoon();},true);
- fit();addEventListener('resize',fit);
+ fit();addEventListener('resize',fitSoon);
  // Dec 19, 2026: iOS Safari can report the old size at orientationchange and then not send another resize,
  // which left the game pillarboxed after rotating portrait -> landscape. Re-fit a few times as the layout settles.
  const refit=()=>{fit();[100,300,600,1000,1600].forEach(t=>setTimeout(fit,t));};
  addEventListener('orientationchange',refit);
  if(screen.orientation&&screen.orientation.addEventListener)screen.orientation.addEventListener('change',refit);
- if(window.ResizeObserver){try{new ResizeObserver(()=>fit()).observe(wrap);}catch(e){}}
+ if(window.ResizeObserver){try{new ResizeObserver(fitSoon).observe(wrap);}catch(e){}}
  // v1.6.1: tell the game when the ROTATE screen covers it so a solo run pauses instead of playing on unseen
  const rotMq=matchMedia('(orientation:portrait) and (max-width:900px)');
  rotMq.addEventListener('change',()=>{if(window.RF&&RF.q)RF.q.push({t:'rotate',on:rotMq.matches});});
- if(window.visualViewport)visualViewport.addEventListener('resize',fit);
+ if(window.visualViewport)visualViewport.addEventListener('resize',fitSoon);
  // stop iOS pinch / double-tap zoom and page bounce
  ['gesturestart','gesturechange','dblclick'].forEach(e=>document.addEventListener(e,ev=>ev.preventDefault(),{passive:false}));
  document.addEventListener('touchmove',e=>{if(!e.target.closest||!e.target.closest('#modal'))e.preventDefault();},{passive:false});
@@ -165,22 +165,33 @@ const GODOT_THREADS_ENABLED = false;
  inst.addEventListener('click',()=>A.install());A.paint();
  // launch check: if this page is older than what's deployed, jump to the new build before the game boots
  A.check(()=>{if(!tapped){A.toast('Updating to the newest version...',false);A.reload();}else A.toast('New version ready',true);});
- // coming back to the app later: offer the update (auto-restart if still on the loading screen)
- document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'){unlockAudio();A.check(()=>{if(document.getElementById('loader')&&!tapped)A.reload();else A.toast('New version ready',true);});}});
  setInterval(()=>{if(document.visibilityState==='visible')A.check(()=>A.toast('New version ready',true));},10*60*1000);
  // Dec 22, 2026: music kept playing after leaving Rustfall (Home / app switcher / screen lock / tab switch / close).
  // Suspend every Web Audio context the moment the page is hidden or frozen, and bring it back when the player returns.
- let rfHidden=false;
- function suspendAudio(){rfHidden=true;(window.__rfAC||[]).forEach(c=>{try{if(c.state==='running')c.suspend();}catch(e){}});}
- function wakeAudio(){rfHidden=false;unlockAudio();}
- document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden')suspendAudio();else wakeAudio();});
+ let rfHidden=false,rfAudioUnlocked=false,rfSilentAudio=null;
+ function suspendAudio(){rfHidden=true;rfAudioUnlocked=false;(window.__rfAC||[]).forEach(c=>{try{if(c.state==='running')c.suspend();}catch(e){}});}
+ function wakeAudio(){rfHidden=false;rfAudioUnlocked=false;unlockAudio();}
+ document.addEventListener('visibilitychange',()=>{
+  if(document.visibilityState==='hidden'){suspendAudio();}
+  else{wakeAudio();A.check(()=>{if(document.getElementById('loader')&&!tapped)A.reload();else A.toast('New version ready',true);});}
+ });
  addEventListener('pagehide',suspendAudio);
  addEventListener('pageshow',wakeAudio);
  document.addEventListener('freeze',suspendAudio);
  document.addEventListener('resume',wakeAudio);
- function unlockAudio(){if(rfHidden||document.visibilityState==='hidden')return;try{if(navigator.audioSession)navigator.audioSession.type='playback';}catch(e){}
-  (window.__rfAC||[]).forEach(c=>{try{c.resume();}catch(e){}});
-  try{const a=new Audio('data:audio/mp4;base64,AAAAHGZ0eXBNNEEgAAACAE00QSBpc29taXNvMgAAAAhmcmVlAAAAGm1kYXQAAAA=');a.play().catch(()=>{});}catch(e){}}
+ function unlockAudio(){
+  if(rfHidden||document.visibilityState==='hidden')return;
+  const acs=window.__rfAC||[];
+  if(rfAudioUnlocked&&acs.every(c=>c.state==='running'))return;
+  try{if(navigator.audioSession)navigator.audioSession.type='playback';}catch(e){}
+  let allRun=acs.length>0;
+  for(let i=0;i<acs.length;i++){const c=acs[i];if(c.state!=='running'){allRun=false;try{c.resume();}catch(e){}}}
+  if(!rfAudioUnlocked){
+   try{if(!rfSilentAudio)rfSilentAudio=new Audio('data:audio/mp4;base64,AAAAHGZ0eXBNNEEgAAACAE00QSBpc29taXNvMgAAAAhmcmVlAAAAGm1kYXQAAAA=');
+    rfSilentAudio.play().catch(()=>{});}catch(e){}
+   if(allRun)rfAudioUnlocked=true;
+  }
+ }
  function finish(){if(!ready||!tapped||done)return;done=true;loader.style.transition='opacity .25s';loader.style.opacity='0';setTimeout(()=>loader.remove(),300);canvas.focus();}
  // v1.5.1: start on the first press (pointerdown), anywhere on the loading screen once the game is ready, or Enter / Space;
  // (iOS audio still unlocks on the touchend that follows, via the document listeners below)
