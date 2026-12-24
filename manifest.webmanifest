@@ -2,12 +2,12 @@
   "name": "Rustfall",
   "short_name": "Rustfall",
   "description": "Original pixel run-and-gun. Solo or online co-op.",
-  "start_url": "/rustfall/?source=app",
-  "scope": "/rustfall/",
-  "display": "fullscreen",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
   "display_override": [
-    "fullscreen",
-    "standalone"
+    "standalone",
+    "fullscreen"
   ],
   "orientation": "landscape",
   "background_color": "#170a0f",
